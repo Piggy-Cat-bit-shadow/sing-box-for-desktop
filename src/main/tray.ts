@@ -91,7 +91,7 @@ function groupsSubmenu(): MenuItemConstructorOptions[] {
     daemonState.groups,
     translate,
     traySelection,
-    daemonState.selectionScope,
+    () => daemonState.selectionScope,
     {
       urlTest: (outboundTag) => {
         ignoreErrors(startedService?.uRLTest({ outboundTag }));

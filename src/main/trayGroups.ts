@@ -22,10 +22,11 @@ export function buildGroupsSubmenu(
   groups: Group[],
   translate: (key: DesktopMessageKey) => string,
   selection: TraySelection,
-  scope: string,
+  currentScope: () => string,
   actions: TrayGroupActions,
 ): MenuItemConstructorOptions[] {
-  selection.adoptScope(scope);
+  const menuScope = currentScope();
+  selection.adoptScope(menuScope);
   const selectableGroups = groups.filter((group) => group.selectable);
   const items: MenuItemConstructorOptions[] = [
     {
@@ -58,7 +59,17 @@ export function buildGroupsSubmenu(
             label: result.tested ? `${item.tag} (${result.text})` : item.tag,
             type: "radio" as const,
             checked: pending !== null ? pending.outboundTag === item.tag : item.tag === group.selected,
-            click: () => selection.select(group.tag, item.tag, scope),
+            click: () => {
+              // A native menu can outlive the rebuild that replaced it (an already-open menu
+              // keeps the template it was built from). Resolve the scope at click time and
+              // refuse a handler whose menu belongs to a retired Box: it must not move the
+              // shared ledger backwards or send the old Box's member as a new-scope request.
+              const scope = currentScope();
+              if (scope !== menuScope) {
+                return;
+              }
+              selection.select(group.tag, item.tag, scope);
+            },
           };
         }),
       ],

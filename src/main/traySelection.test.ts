@@ -233,7 +233,7 @@ describe("TraySelection (the native tray's real selection action)", () => {
         currentGroups,
         translate,
         h.selection,
-        scope.current,
+        () => scope.current,
         { urlTest: () => {}, closeAllConnections: () => {} },
       ) as unknown as TestMenuItem[];
     };
@@ -285,5 +285,51 @@ describe("TraySelection (the native tray's real selection action)", () => {
     currentGroups = [group("b")];
     rebuild();
     assert.equal(radio(menu, "group-a").get("b"), true);
+  });
+
+  it("refuses a radio handler left over from a retired menu instead of rolling the scope back", async () => {
+    const h = harness();
+    const scope = new DaemonScope();
+    const build = (groups: Group[]) =>
+      buildGroupsSubmenu(
+        groups,
+        translate,
+        h.selection,
+        () => scope.current,
+        { urlTest: () => {}, closeAllConnections: () => {} },
+      ) as unknown as TestMenuItem[];
+
+    scope.sessionStarted();
+    const oldMenu = build([group("a")]);
+    radioClick(oldMenu, "group-a", "b");
+    h.calls[0].deferred.resolve(response(h.calls[0].request.requestId, "b", 9n));
+    await flush();
+    assert.equal(h.selection.appliedRevision("group-a"), 9n);
+
+    // Reload: new scope, rebuilt menu. The new Box starts its revision counter at zero.
+    scope.statusChanged(true, false);
+    scope.groupsChanged(true, false);
+    const newMenu = build([group("a")]);
+    radioClick(newMenu, "group-a", "a");
+    assert.equal(h.calls[1].request.expectedRevision, 0n);
+    h.calls[1].deferred.resolve(response(h.calls[1].request.requestId, "a", 1n));
+    await flush();
+    assert.equal(h.selection.appliedRevision("group-a"), 1n);
+
+    // The menu from before the reload is clicked now (a native menu can keep its old handlers
+    // while open). It belongs to the retired Box: it must not adopt the old scope, drop the
+    // new scope's pending/revision state, or send the old member.
+    radioClick(oldMenu, "group-a", "c");
+    assert.equal(h.calls.length, 2);
+    assert.equal(h.selection.pendingSelection("group-a"), null);
+    assert.equal(h.selection.appliedRevision("group-a"), 1n);
+
+    // The rebuilt menu still works and builds on the new Box's revision baseline.
+    radioClick(newMenu, "group-a", "c");
+    assert.equal(h.calls[2].request.expectedRevision, 1n);
+    h.calls[2].deferred.reject(new Error("late failure"));
+    await flush();
+    assert.equal(h.selection.pendingSelection("group-a"), null);
+    assert.equal(h.errors.length, 1);
   });
 });
