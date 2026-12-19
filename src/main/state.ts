@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { ServiceStatus_Type } from "../shared/gen/daemon/started_service_pb";
 import type { Group } from "../shared/gen/daemon/started_service_pb";
 import { DaemonOwnership } from "../shared/gen/experimental/boxdd/desktop_service_pb";
+import { DaemonScope } from "../shared/daemonScope";
 import type { DaemonConnectionState } from "../shared/ipc";
 import { desktopService, startedService } from "./daemon";
 import { preferredLocale } from "./locale";
@@ -26,6 +27,18 @@ class DaemonState extends EventEmitter {
 
   private started = false;
   private wakeRetry: (() => void) | null = null;
+  private readonly instanceScope = new DaemonScope();
+
+  /**
+   * Which service instance selection attempts belong to.
+   *
+   * The tray is process-lifetime state, while selector revisions and pending answers belong to
+   * one daemon session and one Box. Every new session, every transition out of STARTED (a reload
+   * passes through STARTING) and every cleared groups baseline advances this scope.
+   */
+  get selectionScope(): string {
+    return this.instanceScope.current;
+  }
 
   start() {
     if (this.started) {
@@ -113,6 +126,7 @@ class DaemonState extends EventEmitter {
         }
         await this.syncLocale();
         attempt = 0;
+        this.instanceScope.sessionStarted();
         this.setConnection({ phase: "connected", daemonVersion: info.version });
       } catch (error) {
         attempt++;
@@ -136,13 +150,21 @@ class DaemonState extends EventEmitter {
           {},
           { signal: session.signal },
         )) {
+          const previous = this.status;
           this.status = message.status ?? ServiceStatus_Type.IDLE;
+          // STARTED -> STARTING/STOPPING/IDLE is the daemon rebuilding or ending the Box. Its
+          // selection counters and any in-flight answers are about to belong to the old one.
+          this.instanceScope.statusChanged(
+            previous === ServiceStatus_Type.STARTED,
+            this.status === ServiceStatus_Type.STARTED,
+          );
           this.emit("change");
         }
       } catch {}
       session.abort();
       this.status = null;
       this.groups = [];
+      this.instanceScope.sessionEnded();
       this.emit("change");
       await sleep(SESSION_RESTART_DELAY);
     }
@@ -152,12 +174,16 @@ class DaemonState extends EventEmitter {
     while (!signal.aborted) {
       try {
         for await (const message of startedService!.subscribeGroups({}, { signal })) {
+          const hadGroups = this.groups.length > 0;
           this.groups = message.group;
+          // The kernel publishes an empty groups message while a Box is starting/reloading.
+          this.instanceScope.groupsChanged(hadGroups, this.groups.length > 0);
           this.emit("change");
         }
       } catch {}
       if (this.groups.length > 0) {
         this.groups = [];
+        this.instanceScope.groupsChanged(true, false);
         this.emit("change");
       }
       if (!signal.aborted) {

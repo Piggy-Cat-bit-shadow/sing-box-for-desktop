@@ -2,10 +2,8 @@ import { Menu, Tray, app, nativeImage, screen } from "electron";
 import type { MenuItemConstructorOptions, NativeImage, Rectangle } from "electron";
 
 import { ServiceStatus_Type } from "../shared/gen/daemon/started_service_pb";
-import { SelectionLedger } from "../shared/selectionIdentity";
 import { desktopLanguageFromLocale, translateDesktop } from "../shared/translations";
 import type { DesktopMessageKey } from "../shared/translations";
-import { urlTestResult } from "../shared/urlTest";
 import { managedService, startedService } from "./daemon";
 import { preferredLocale } from "./locale";
 import { onPreferenceChanged } from "./preferences";
@@ -13,13 +11,30 @@ import { onProfilesChanged, profilesState, selectProfile, startSelectedProfile }
 import { resourcePath } from "./resources";
 import { daemonState } from "./state";
 import { destroyTrayMenuWindow, hideTrayMenu, prepareTrayMenuWindow, showTrayMenu } from "./trayMenu";
+import { buildGroupsSubmenu } from "./trayGroups";
+import { TraySelection } from "./traySelection";
 import { X11Tray } from "./x11Tray";
 
 const DOUBLE_ACTIVATE_INTERVAL_MILLISECONDS = 500;
 
 // The tray's only persistent selection state. It outlives one menu rebuild on purpose: a rebuild
-// between the click and the daemon's answer must not drop the attempt it is waiting for.
-const selectionLedger = new SelectionLedger();
+// between the click and the daemon's answer must not drop the attempt it is waiting for. It is
+// scoped to daemonState.selectionScope on every read, so a new session/Box clears both the old
+// pending row and the old revision counter instead of letting the retired Box veto the new one.
+const traySelection = new TraySelection({
+  selectOutbound: (request) => {
+    const answer = startedService?.selectOutbound(request);
+    return answer?.then((response) => ({
+      requestId: response.requestId,
+      appliedOutboundTag: response.appliedOutboundTag,
+      appliedRevision: response.appliedRevision,
+      stale: response.stale,
+    }));
+  },
+  // The radio is not only rebuilt by the groups stream: a failure or an unconfirmed answer has
+  // to release its pending radio even if no new group snapshot follows.
+  changed: () => rebuildTrayMenu(),
+});
 
 let tray: Tray | null = null;
 let x11Tray: X11Tray | null = null;
@@ -71,86 +86,21 @@ function ignoreErrors(promise: Promise<unknown> | undefined) {
   });
 }
 
-// Sends one selection with its own request identity and settles it by that identity.
-//
-// The menu is rebuilt from the groups stream, so the radio follows the daemon anyway; what this
-// adds is that an answer for a replaced attempt, or an answer from a daemon that cannot name the
-// attempt, is never read as this click's confirmation.
-function selectGroupItem(groupTag: string, outboundTag: string) {
-  const snapshot = selectionLedger.begin(groupTag, outboundTag);
-  const answer = startedService?.selectOutbound({
-    groupTag,
-    outboundTag,
-    requestId: snapshot.requestId,
-    expectedRevision: snapshot.expectedRevision,
-  });
-  if (answer === undefined) {
-    selectionLedger.fail(snapshot, "the daemon is not connected");
-    return;
-  }
-  void answer.then(
-    (response) => {
-      const settlement = selectionLedger.settle(snapshot, {
-        requestId: response.requestId,
-        appliedOutboundTag: response.appliedOutboundTag,
-        appliedRevision: response.appliedRevision,
-        stale: response.stale,
-      });
-      if (settlement.kind === "unconfirmed") {
-        console.warn(`select outbound: ${settlement.reason}`);
-      } else if (settlement.kind === "applied" && settlement.stale) {
-        console.warn(`select outbound: request ${snapshot.requestId} was applied against a group state this client had not seen`);
-      }
-    },
-    (error: unknown) => {
-      selectionLedger.fail(snapshot, String(error));
-      console.error("select outbound:", error);
-    },
-  );
-}
-
 function groupsSubmenu(): MenuItemConstructorOptions[] {
-  const selectableGroups = daemonState.groups.filter((group) => group.selectable);
-  const items: MenuItemConstructorOptions[] = [
+  return buildGroupsSubmenu(
+    daemonState.groups,
+    translate,
+    traySelection,
+    daemonState.selectionScope,
     {
-      label: translate("URLTest All"),
-      click: () => {
-        for (const group of selectableGroups) {
-          ignoreErrors(startedService?.uRLTest({ outboundTag: group.tag }));
-        }
+      urlTest: (outboundTag) => {
+        ignoreErrors(startedService?.uRLTest({ outboundTag }));
+      },
+      closeAllConnections: () => {
+        ignoreErrors(startedService?.closeAllConnections({}));
       },
     },
-    {
-      label: translate("Close All Connections"),
-      click: () => ignoreErrors(startedService?.closeAllConnections({})),
-    },
-    { type: "separator" },
-  ];
-  for (const group of selectableGroups) {
-    items.push({
-      label: group.tag,
-      submenu: [
-        {
-          label: translate("URLTest"),
-          click: () => ignoreErrors(startedService?.uRLTest({ outboundTag: group.tag })),
-        },
-        { type: "separator" },
-        ...group.items.map((item) => {
-          const result = urlTestResult(item.urlTestDelay, item.urlTestTime, translate("Timeout"));
-          return {
-            label: result.tested ? `${item.tag} (${result.text})` : item.tag,
-            type: "radio" as const,
-            checked:
-              selectionLedger.pendingSelection(group.tag) !== null
-                ? selectionLedger.pendingSelection(group.tag)?.outboundTag === item.tag
-                : item.tag === group.selected,
-            click: () => selectGroupItem(group.tag, item.tag),
-          };
-        }),
-      ],
-    });
-  }
-  return items;
+  );
 }
 
 function buildTrayTemplate(): MenuItemConstructorOptions[] {

@@ -24,6 +24,8 @@ export interface SelectionSnapshot {
   readonly outboundTag: string;
   readonly requestId: bigint;
   readonly expectedRevision: bigint;
+  /** The daemon session/Box instance this attempt was made against. */
+  readonly scope: string;
 }
 
 export interface SelectionResponse {
@@ -44,15 +46,40 @@ export class SelectionLedger {
   private readonly pending = new Map<string, { requestId: bigint; outboundTag: string }>();
   private readonly appliedRevisions = new Map<string, bigint>();
   private nextRequestId = 0n;
+  private scope = "";
+
+  /**
+   * Binds the ledger to a daemon session / Box instance.
+   *
+   * `Selector.selectionRevision` counts selections inside one Box and starts again at zero when
+   * the Box is rebuilt. Without a scope the process-wide ledger would keep the old high-water
+   * marks and reject every answer from the new Box as an older revision. Pending attempts belong
+   * to the old instance too: their late answers and failures may not touch the new one.
+   */
+  adoptScope(scope: string): boolean {
+    if (this.scope === scope) {
+      return false;
+    }
+    this.scope = scope;
+    this.pending.clear();
+    this.appliedRevisions.clear();
+    return true;
+  }
+
+  currentScope(): string {
+    return this.scope;
+  }
 
   /** Starts a new attempt and makes it the latest for its group. */
-  begin(groupTag: string, outboundTag: string): SelectionSnapshot {
+  begin(groupTag: string, outboundTag: string, scope: string = this.scope): SelectionSnapshot {
+    this.adoptScope(scope);
     this.nextRequestId += 1n;
     const snapshot: SelectionSnapshot = {
       groupTag,
       outboundTag,
       requestId: this.nextRequestId,
       expectedRevision: this.appliedRevisions.get(groupTag) ?? 0n,
+      scope: this.scope,
     };
     this.pending.set(groupTag, { requestId: snapshot.requestId, outboundTag });
     return snapshot;
@@ -70,7 +97,11 @@ export class SelectionLedger {
   /** Applies the daemon's read-back, if it may still move the menu. */
   settle(snapshot: SelectionSnapshot, response: SelectionResponse): SelectionSettlement {
     const current = this.pending.get(snapshot.groupTag);
-    if (current === undefined || current.requestId !== snapshot.requestId) {
+    if (
+      snapshot.scope !== this.scope ||
+      current === undefined ||
+      current.requestId !== snapshot.requestId
+    ) {
       return { kind: "ignored-older-request", latestRequestId: current?.requestId ?? snapshot.requestId };
     }
     if (response.requestId !== snapshot.requestId) {
@@ -88,6 +119,12 @@ export class SelectionLedger {
     const latestRevision = this.appliedRevisions.get(snapshot.groupTag) ?? 0n;
     if (response.appliedRevision < latestRevision) {
       this.pending.delete(snapshot.groupTag);
+      // The request id matched the live attempt and the daemon only returns a successful
+      // selection for the Box that is still current. A lower revision therefore means the
+      // selector's counter restarted (a reload boundary the tray did not observe), not that a
+      // newer answer exists. Refuse this answer, but drop the old high-water marks: otherwise
+      // the retired Box would suppress every later selection on the rebuilt one.
+      this.appliedRevisions.clear();
       return { kind: "ignored-older-revision", latestRevision };
     }
     this.pending.delete(snapshot.groupTag);
@@ -98,7 +135,11 @@ export class SelectionLedger {
   /** Reports a failed attempt. A failure for a replaced attempt changes nothing. */
   fail(snapshot: SelectionSnapshot, reason: string): SelectionSettlement {
     const current = this.pending.get(snapshot.groupTag);
-    if (current === undefined || current.requestId !== snapshot.requestId) {
+    if (
+      snapshot.scope !== this.scope ||
+      current === undefined ||
+      current.requestId !== snapshot.requestId
+    ) {
       return { kind: "ignored-older-request", latestRequestId: current?.requestId ?? snapshot.requestId };
     }
     this.pending.delete(snapshot.groupTag);
