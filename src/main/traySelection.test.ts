@@ -187,21 +187,32 @@ describe("TraySelection (the native tray's real selection action)", () => {
     assert.equal(h.selection.appliedRevision("group-a"), 2n);
   });
 
-  it("scopes pending/revisions to the observed reload/restart boundary and refuses late old answers", async () => {
+  it("scopes pending/revisions to the observed reload boundary and refuses late old answers", async () => {
     const h = harness();
     const scope = new DaemonScope();
-    assert.equal(h.selection.adoptScope(scope.current), true);
-    h.selection.select("group-a", "b", scope.current);
+    assert.equal(scope.observeStatus(true, 100n, true), true);
+    const firstScope = scope.current;
+    assert.notEqual(firstScope, "0");
+    assert.equal(h.selection.adoptScope(firstScope), true);
+    h.selection.select("group-a", "b", firstScope);
     const oldRequest = h.calls[0];
     assert.equal(h.selection.pendingSelection("group-a")?.outboundTag, "b");
 
-    // Reload: STARTED -> STARTING plus the empty groups snapshot.
-    assert.equal(scope.statusChanged(true, false), true);
-    assert.equal(scope.groupsChanged(true, false), true);
+    // A transport reconnect against the same Box names the same startedAt: no new scope, so the
+    // legitimate pending attempt and its revision baseline survive.
+    assert.equal(scope.observeStatus(true, 100n, true), false);
+    assert.equal(scope.current, firstScope);
+    assert.equal(h.selection.pendingSelection("group-a")?.outboundTag, "b");
+
+    // Reload: STARTED -> STARTING opens the new scope.
+    assert.equal(scope.observeStatus(false, undefined, false), true);
     const afterReload = scope.current;
-    assert.notEqual(afterReload, "0");
+    assert.notEqual(afterReload, firstScope);
     assert.equal(h.selection.adoptScope(afterReload), true);
     assert.equal(h.selection.pendingSelection("group-a"), null);
+    // The STARTED that names the new Box is adopted without bumping again.
+    assert.equal(scope.observeStatus(true, 200n, false), false);
+    assert.equal(scope.current, afterReload);
 
     // The old Box's answer/failure arrives after the reload: neither may repopulate the row.
     oldRequest.deferred.resolve(response(oldRequest.request.requestId, "b", 7n));
@@ -209,9 +220,9 @@ describe("TraySelection (the native tray's real selection action)", () => {
     assert.equal(h.selection.pendingSelection("group-a"), null);
     assert.equal(h.selection.appliedRevision("group-a"), 0n);
 
-    // Restart/remote switch: each new daemon session is another scope even with the same tags.
-    scope.sessionEnded();
-    scope.sessionStarted();
+    // Another observed restart/reload (STARTED -> STARTING) is another scope even with the same
+    // tags, and the next Box again starts from revision zero.
+    assert.equal(scope.observeStatus(false, undefined, false), true);
     assert.notEqual(scope.current, afterReload);
     assert.equal(h.selection.adoptScope(scope.current), true);
 
@@ -238,7 +249,7 @@ describe("TraySelection (the native tray's real selection action)", () => {
       ) as unknown as TestMenuItem[];
     };
 
-    scope.sessionStarted();
+    assert.equal(scope.observeStatus(true, 100n, true), true);
     h.selection.adoptScope(scope.current);
     rebuild();
     assert.deepEqual(radio(menu, "group-a"), new Map([["a", true], ["b", false], ["c", false]]));
@@ -258,8 +269,8 @@ describe("TraySelection (the native tray's real selection action)", () => {
     assert.equal(h.calls.length, 2);
     rebuild();
     assert.equal(radio(menu, "group-a").get("c"), true);
-    scope.statusChanged(true, false);
-    scope.groupsChanged(true, false);
+    assert.equal(scope.observeStatus(false, undefined, false), true);
+    assert.equal(scope.observeStatus(true, 200n, false), false);
     currentGroups = [];
     rebuild();
     assert.equal(menu.some((item) => item.label === "group-a"), false);
@@ -299,7 +310,7 @@ describe("TraySelection (the native tray's real selection action)", () => {
         { urlTest: () => {}, closeAllConnections: () => {} },
       ) as unknown as TestMenuItem[];
 
-    scope.sessionStarted();
+    assert.equal(scope.observeStatus(true, 100n, true), true);
     const oldMenu = build([group("a")]);
     radioClick(oldMenu, "group-a", "b");
     h.calls[0].deferred.resolve(response(h.calls[0].request.requestId, "b", 9n));
@@ -307,8 +318,8 @@ describe("TraySelection (the native tray's real selection action)", () => {
     assert.equal(h.selection.appliedRevision("group-a"), 9n);
 
     // Reload: new scope, rebuilt menu. The new Box starts its revision counter at zero.
-    scope.statusChanged(true, false);
-    scope.groupsChanged(true, false);
+    assert.equal(scope.observeStatus(false, undefined, false), true);
+    assert.equal(scope.observeStatus(true, 200n, false), false);
     const newMenu = build([group("a")]);
     radioClick(newMenu, "group-a", "a");
     assert.equal(h.calls[1].request.expectedRevision, 0n);

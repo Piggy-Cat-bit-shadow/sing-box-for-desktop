@@ -19,8 +19,9 @@ const DOUBLE_ACTIVATE_INTERVAL_MILLISECONDS = 500;
 
 // The tray's only persistent selection state. It outlives one menu rebuild on purpose: a rebuild
 // between the click and the daemon's answer must not drop the attempt it is waiting for. It is
-// scoped to daemonState.selectionScope on every read, so a new session/Box clears both the old
-// pending row and the old revision counter instead of letting the retired Box veto the new one.
+// scoped to daemonState.selectionScope on every read, so a new Box clears both the old pending
+// row and the old revision counter instead of letting the retired Box veto the new one (a
+// same-Box status reconnect keeps them).
 const traySelection = new TraySelection({
   selectOutbound: (request) => {
     const answer = startedService?.selectOutbound(request);
