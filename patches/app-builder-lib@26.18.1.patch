@@ -142,3 +142,19 @@ index da2d687..82445a2 100644
 +            : appInfo.buildNumber;
 +        (0, builder_util_1.use)(packageRelease, it => args.push("--iteration", it.split("-").join("_")));
          (0, builder_util_1.use)(options.fpm, it => args.push(...it));
+diff --git a/out/toolsets/windows.js b/out/toolsets/windows.js
+--- a/out/toolsets/windows.js
++++ b/out/toolsets/windows.js
+@@ -198,4 +198,10 @@ async function getMakeNsisPath(nsis, customBinary) {
+     const entrypointBundle = (bundlePath) => {
+-        // the entrypoint script auto-sets NSISDIR
+-        return { path: path.resolve(bundlePath, process.platform === "win32" ? "makensis.cmd" : "makensis") };
++        if (process.platform === "win32") {
++            // Invoke the real NSIS binary directly. Going through makensis.cmd makes cross-spawn
++            // 7.1.2's batch-file quoting double the double quotes inside -XVIAddVersionKey
++            // arguments; NSIS then reports "unterminated string parsing line at <command line>".
++            // The shim only sets NSISDIR, which is supplied here directly.
++            return { path: path.resolve(bundlePath, "windows", "Bin", "makensis.exe"), env: { NSISDIR: path.resolve(bundlePath, "windows") } };
++        }
++        return { path: path.resolve(bundlePath, "makensis") };
+     };

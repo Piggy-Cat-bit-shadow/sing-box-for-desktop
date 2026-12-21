@@ -636,4 +636,13 @@ try {
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
+  // Some dependencies in the build path install exit handling that resets exitCode; keep the
+  // failure observable to the parent process (which itself waits on this child's exit status).
+  // The exit listener mirrors electron-builder's own CLI workaround (issue #2940) and, unlike
+  // process.exit(), lets stderr drain before the process ends.
+  process.once("exit", (code) => {
+    if (code === 0) {
+      process.exitCode = 1;
+    }
+  });
 }
