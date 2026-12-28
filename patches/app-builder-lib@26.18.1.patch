@@ -158,3 +158,13 @@ diff --git a/out/toolsets/windows.js b/out/toolsets/windows.js
 +        }
 +        return { path: path.resolve(bundlePath, "makensis") };
      };
+@@ -216,6 +222,9 @@ async function getMakeNsisPath(nsis, customBinary) {
+     if (nsis === "0.0.0" || nsis == null) {
+         return legacyBundle(bundlePath);
+     }
++    if (process.platform === "win32" && nsis.startsWith("1.") && !customBinary?.url) {
++        return legacyBundle(path.resolve(bundlePath, "windows"));
++    }
+     return entrypointBundle(bundlePath);
+ }
+ async function getNsisPluginsPath(nsis, customNsisResources) {
