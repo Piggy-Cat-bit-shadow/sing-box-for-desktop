@@ -53,6 +53,7 @@ import {
   trayEnabled,
   trayInBackground,
 } from "./settings";
+import { installSpellcheckerSessionGuard } from "./spellchecker";
 import { daemonState } from "./state";
 import { createTaildropSendBatcher, registerTaildrop, taildropSendPaths } from "./taildrop";
 import { initializeTray, updateTrayVisibility } from "./tray";
@@ -121,10 +122,7 @@ if (process.platform === "linux" && app.commandLine.getSwitchValue("ozone-platfo
 
 configureApplicationPaths(developmentSwitchValue("user-data"));
 
-app.on("session-created", (session) => {
-  // Disabling spell checking alone still lets Chromium download dictionaries.
-  session.setSpellCheckerLanguages([]);
-});
+installSpellcheckerSessionGuard(app);
 
 crashReporter.start({ submitURL: "", uploadToServer: false, compress: false });
 
