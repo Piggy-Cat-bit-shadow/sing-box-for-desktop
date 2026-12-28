@@ -551,6 +551,7 @@ const linuxArchitectures = [
 ] as const;
 
 const linuxTargets = new Set(["deb", "rpm", "pacman"]);
+const linuxPackageName = process.env.SFL_PACKAGE_NAME ?? "sfl";
 
 async function packageLinux() {
   const requestedArchitectures = new Set<string>();
@@ -603,6 +604,9 @@ async function packageLinux() {
             "--config.pacman.artifactName=SFL-${version}-${arch}-dev.pkg.tar.zst",
           ]
         : []),
+      ...[...linuxTargets].map(
+        (target) => `--config.${target}.packageName=${linuxPackageName}`,
+      ),
       "--publish",
       "never",
     ];
